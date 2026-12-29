@@ -21,7 +21,6 @@ openpyxl>=3.1,<4.0
 # universal-transcriber: --exam --format docx
 python-docx>=1.1,<2.0
 
-# universal-transcriber: --engine whisper (local transcription, no account and
-# no dependency on an unofficial API staying up). Large -- install it only if
-# you want the local path.
+# universal-transcriber: --engine whisper. Large, and slower than the default
+# local engine (tinyasr, which run_transcription.py --install-tinyasr installs).
 faster-whisper>=1.0,<2.0

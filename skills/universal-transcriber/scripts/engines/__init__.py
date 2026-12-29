@@ -11,6 +11,7 @@ from __future__ import annotations
 from .base import (
     NOTEBOOKLM,
     NOTEBOOKLM_RAW,
+    TINYASR,
     WHISPER,
     EngineError,
     EngineUnavailable,
@@ -21,10 +22,11 @@ from .base import (
 )
 
 PHASE_ENGINES = (NOTEBOOKLM,)
-# notebooklm-raw first: it is the default because it needs nothing installed
-# and the recording is already uploaded by the time anyone asks.
-TRANSCRIPTION_ENGINES = (NOTEBOOKLM_RAW, WHISPER)
-ENGINE_NAMES = (NOTEBOOKLM, NOTEBOOKLM_RAW, WHISPER)
+# tinyasr first: it is the default, because it needs no upload and no account and
+# holds on to more of what was said. notebooklm-raw is what the launcher falls
+# back to when a recording is too unclear for it.
+TRANSCRIPTION_ENGINES = (TINYASR, NOTEBOOKLM_RAW, WHISPER)
+ENGINE_NAMES = (NOTEBOOKLM, *TRANSCRIPTION_ENGINES)
 
 
 def get_phase_engine(name: str = NOTEBOOKLM, **options) -> PhaseEngine:
@@ -32,7 +34,7 @@ def get_phase_engine(name: str = NOTEBOOKLM, **options) -> PhaseEngine:
     if name != NOTEBOOKLM:
         raise EngineError(
             f"{name!r} does not answer phase prompts. The five-section pipeline "
-            f"runs on {NOTEBOOKLM}; {NOTEBOOKLM_RAW} and {WHISPER} produce a "
+            f"runs on {NOTEBOOKLM}; {', '.join(TRANSCRIPTION_ENGINES)} produce a "
             "verbatim transcript for the Agent to write from."
         )
     from .notebooklm import NotebookLMEngine
@@ -41,9 +43,13 @@ def get_phase_engine(name: str = NOTEBOOKLM, **options) -> PhaseEngine:
 
 
 def get_transcription_engine(
-    name: str = NOTEBOOKLM_RAW, **options
+    name: str = TINYASR, **options
 ) -> TranscriptionEngine:
     """The engine that turns a recording into what was said."""
+    if name == TINYASR:
+        from .tinyasr import TinyAsrEngine
+
+        return TinyAsrEngine(**options)
     if name == NOTEBOOKLM_RAW:
         from .notebooklm_raw import NotebookLMRawEngine
 
@@ -63,6 +69,7 @@ __all__ = [
     "NOTEBOOKLM",
     "NOTEBOOKLM_RAW",
     "PHASE_ENGINES",
+    "TINYASR",
     "TRANSCRIPTION_ENGINES",
     "WHISPER",
     "EngineError",
