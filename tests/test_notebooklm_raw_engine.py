@@ -10,6 +10,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from engines import (
     NOTEBOOKLM_RAW,
     TRANSCRIPTION_ENGINES,
+    WHISPER,
     EngineError,
     TranscriptionEngine,
     get_transcription_engine,
@@ -45,11 +46,13 @@ def _engine(sources, content="what the doctor said", **options):
 
 
 class RegistrationTests(unittest.TestCase):
-    def test_it_is_the_default_transcription_engine(self) -> None:
-        self.assertEqual(get_transcription_engine().name, NOTEBOOKLM_RAW)
+    def test_it_can_be_asked_for_by_name(self) -> None:
+        self.assertEqual(get_transcription_engine(NOTEBOOKLM_RAW).name, NOTEBOOKLM_RAW)
 
     def test_it_is_offered_ahead_of_whisper(self) -> None:
-        self.assertEqual(TRANSCRIPTION_ENGINES[0], NOTEBOOKLM_RAW)
+        self.assertLess(
+            TRANSCRIPTION_ENGINES.index(NOTEBOOKLM_RAW), TRANSCRIPTION_ENGINES.index(WHISPER)
+        )
 
     def test_it_satisfies_the_transcription_protocol(self) -> None:
         self.assertIsInstance(_engine([]), TranscriptionEngine)

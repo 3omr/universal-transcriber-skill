@@ -1207,7 +1207,7 @@ def _transcription_recording(
     which is the documented "remote-only mode" -- audio uploaded once, never
     kept locally.
     """
-    from engines import NOTEBOOKLM_RAW
+    from engines import NOTEBOOKLM_RAW, TINYASR
 
     lecture_dir = context.module.paths.lecture
     if not args.lecture:
@@ -1223,7 +1223,9 @@ def _transcription_recording(
         and path.suffix.casefold() in AUDIO_SUFFIXES
     ]
     if not recordings:
-        if args.engine == NOTEBOOKLM_RAW:
+        # tinyasr cannot hear a recording that is only in the notebook, but the
+        # engine it falls back to can read it.
+        if args.engine in (NOTEBOOKLM_RAW, TINYASR):
             return _remote_recording(args, context)
         raise LauncherError(f"No recording under {lecture_dir} matches {args.lecture!r}")
     if len(recordings) > 1:
@@ -1233,17 +1235,22 @@ def _transcription_recording(
 
 
 def _transcription_engine_for(
-    args: argparse.Namespace, context: LauncherContext
+    name: str, args: argparse.Namespace, context: LauncherContext
 ) -> tuple[Any, str]:
-    """The transcription backend named by --engine, plus its install hint.
+    """The named transcription backend, plus its install hint.
 
     The hint is returned rather than raised because is_available() is the
     caller's gate: an engine that cannot run here is a sentence telling the
     user what to do, not a traceback.
     """
-    from engines import NOTEBOOKLM_RAW, WHISPER, get_transcription_engine
+    from engines import NOTEBOOKLM_RAW, TINYASR, WHISPER, get_transcription_engine
 
-    if args.engine == NOTEBOOKLM_RAW:
+    if name == TINYASR:
+        from engines.tinyasr import INSTALL_HINT as TINYASR_HINT
+
+        return get_transcription_engine(TINYASR), TINYASR_HINT
+
+    if name == NOTEBOOKLM_RAW:
         engine = get_transcription_engine(
             NOTEBOOKLM_RAW,
             notebook_uuid=context.module.notebook.notebook_id,
@@ -1252,7 +1259,7 @@ def _transcription_engine_for(
         hint = (
             "The nlm CLI is required for --engine notebooklm-raw, and the "
             "module must name a notebook. Run --doctor-live to check, or use "
-            "--engine whisper to transcribe locally instead."
+            "--engine tinyasr to transcribe locally instead."
         )
         return engine, hint
 
@@ -1261,21 +1268,74 @@ def _transcription_engine_for(
     return get_transcription_engine(WHISPER, model_size=args.whisper_model), INSTALL_HINT
 
 
-def _verbatim_provenance(engine_name: str, args: argparse.Namespace, result: Any) -> str:
+def _verbatim_provenance(engine_name: str, result: Any) -> str:
     """The one line in the file that says where this text came from.
 
     Worth its own function: the whole point of a verbatim transcript is that a
     later reader can tell whether it is a recognition or a reading, and which
     recogniser produced it.
     """
-    from engines import NOTEBOOKLM_RAW
+    from engines import NOTEBOOKLM_RAW, TINYASR
 
+    if engine_name == TINYASR:
+        clarity = "" if result.clarity is None else f", clarity {result.clarity:.0%}"
+        return f"transcribed locally with tinyasr (`{result.model}`{clarity})"
     if engine_name == NOTEBOOKLM_RAW:
         return (
             "read back from NotebookLM's own transcript of the audio "
             f"(`{result.model}`), with no AI processing applied"
         )
     return f"transcribed locally with faster-whisper ({result.model})"
+
+
+def _clock(seconds: float) -> str:
+    minutes, rest = divmod(int(seconds), 60)
+    return f"{minutes}:{rest:02d}"
+
+
+def _write_verbatim(
+    target: Path, result: Any, engine_name: str, *, timestamps: bool, note: str = ""
+) -> None:
+    """Write one raw transcript, with where it came from and what to doubt."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    recording = result.recording
+    header = (
+        f"# Verbatim transcript — {recording.stem}\n\n"
+        f"> Raw {result.language or 'auto-detected'} speech from `{recording.name}`, "
+        f"{_verbatim_provenance(engine_name, result)}. Nothing here "
+        f"has been summarised or reordered.\n\n"
+    )
+    if note:
+        header += f"> **Warning:** {note}\n\n"
+    if result.unclear:
+        spans = ", ".join(
+            f"{_clock(start)}–{_clock(min(end, result.duration or end))}"
+            for start, end in result.unclear
+        )
+        header += (
+            f"> **Unclear stretches:** {spans}. The recogniser was guessing here "
+            "and may have written sentences nobody said. Check them against the "
+            "slides, and never quote them as the doctor's words.\n\n"
+        )
+    body = result.with_timestamps() if timestamps else result.text
+    target.write_text(header + body + "\n", encoding="utf-8")
+    print(f"[{engine_name}] {result.word_count} words -> {target}")
+
+
+def _transcribe_with(
+    name: str, recording: Path, args: argparse.Namespace, context: LauncherContext
+) -> tuple[Any | None, str]:
+    """Run one backend. Returns its result, or None and the reason there is none."""
+    from engines import EngineError
+
+    engine, install_hint = _transcription_engine_for(name, args, context)
+    if not engine.is_available():
+        return None, install_hint
+    print(f"[{name}] Transcribing {recording.name}...")
+    try:
+        return engine.transcribe(recording, language=args.language), ""
+    except EngineError as error:
+        return None, str(error)
 
 
 def _run_local_transcription(args: argparse.Namespace, context: LauncherContext) -> int:
@@ -1286,41 +1346,60 @@ def _run_local_transcription(args: argparse.Namespace, context: LauncherContext)
     it, and the doctor's exact wording is the one thing the exam-style prompts
     treat as authoritative.
 
-    Both transcription engines land here. They differ in where the words come
-    from -- NotebookLM's own transcript, or a local recogniser -- and in
-    nothing else the caller can see.
+    tinyasr is backed by notebooklm-raw: when it cannot run, or hears the
+    recording too poorly to be trusted, NotebookLM's transcript is used instead
+    and tinyasr's is kept beside it for comparison. The recording is never
+    uploaded from here -- that stays with --sync-sources.
     """
-    from engines import EngineError, EngineUnavailable
+    from engines import NOTEBOOKLM_RAW, TINYASR
+    from engines.tinyasr import MINIMUM_CLARITY
 
     recording = _transcription_recording(args, context)
-    engine, install_hint = _transcription_engine_for(args, context)
-    label = f"[{engine.name}]"
-    if not engine.is_available():
-        print(f"[!] {install_hint}", file=sys.stderr)
-        return 1
-
-    print(f"{label} Transcribing {recording.name}...")
-    try:
-        result = engine.transcribe(recording, language=args.language)
-    except (EngineError, EngineUnavailable) as error:
-        print(f"[!] {error}", file=sys.stderr)
-        return 1
-
     target = (
         Path(args.output).expanduser()
         if args.output
         else context.module.paths.verbatim / f"{recording.stem}.verbatim.md"
     )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    body = result.with_timestamps() if args.timestamps else result.text
-    header = (
-        f"# Verbatim transcript — {recording.stem}\n\n"
-        f"> Raw {result.language or 'auto-detected'} speech from `{recording.name}`, "
-        f"{_verbatim_provenance(engine.name, args, result)}. Nothing here "
-        f"has been summarised or reordered.\n\n"
-    )
-    target.write_text(header + body + "\n", encoding="utf-8")
-    print(f"{label} {result.word_count} words -> {target}")
+    name, note = args.engine, ""
+    result, problem = _transcribe_with(name, recording, args, context)
+
+    if name == TINYASR:
+        if (
+            result is not None
+            and result.clarity is not None
+            and result.clarity < MINIMUM_CLARITY
+        ):
+            problem = (
+                f"the recording is hard to hear (clarity {result.clarity:.0%}, "
+                f"below {MINIMUM_CLARITY:.0%})"
+            )
+        if problem:
+            print(f"[{TINYASR}] {problem}\n[{TINYASR}] Falling back to {NOTEBOOKLM_RAW}.")
+            fallback, reason = _transcribe_with(NOTEBOOKLM_RAW, recording, args, context)
+            if fallback is not None:
+                if result is not None:
+                    _write_verbatim(
+                        target.with_name(f"{recording.stem}.tinyasr.md"),
+                        result,
+                        TINYASR,
+                        timestamps=args.timestamps,
+                    )
+                name, result = NOTEBOOKLM_RAW, fallback
+            elif result is not None:
+                note = (
+                    f"{problem[0].upper()}{problem[1:]}, and NotebookLM's transcript "
+                    "was not available. Upload the recording and run --engine "
+                    "notebooklm-raw before writing from this text."
+                )
+                print(f"[!] {reason}\n[!] {note}", file=sys.stderr)
+            else:
+                problem = f"{problem}\n[!] {reason}"
+
+    if result is None:
+        print(f"[!] {problem}", file=sys.stderr)
+        return 1
+
+    _write_verbatim(target, result, name, timestamps=args.timestamps, note=note)
     print(
         "\nThis is the raw recording, not a transcript in the 5-section format. "
         "Write the sections from it."
@@ -1713,13 +1792,22 @@ def _parser() -> argparse.ArgumentParser:
         default="notebooklm",
         help=(
             "Which backend to use. notebooklm (default) runs the five-section "
-            "pipeline, letting NotebookLM answer each phase prompt. The other "
-            "two return the recording verbatim and stop, leaving the Agent to "
-            "write the sections from the raw text: notebooklm-raw reads back "
-            "the transcript NotebookLM already made of the uploaded audio (no "
-            "extra install, no model download, seconds not minutes), and "
-            "whisper recognises the audio on this machine (no account, no "
-            "network, no dependency on an unofficial API staying up)"
+            "pipeline, letting NotebookLM answer each phase prompt. The "
+            "others return the recording verbatim and stop, leaving the Agent "
+            "to write the sections from the raw text. tinyasr is the one to "
+            "reach for: it recognises the audio on this machine in minutes, "
+            "and falls back to notebooklm-raw when it is not installed or the "
+            "recording is hard to hear. notebooklm-raw reads back the "
+            "transcript NotebookLM already made of the uploaded audio. whisper "
+            "also runs locally, far slower"
+        ),
+    )
+    parser.add_argument(
+        "--install-tinyasr",
+        action="store_true",
+        help=(
+            "Download, build and install the tinyasr engine once (about 35 MB; "
+            "needs git, a Rust toolchain and ffmpeg), then exit"
         ),
     )
     parser.add_argument(
@@ -1731,9 +1819,10 @@ def _parser() -> argparse.ArgumentParser:
         "--language",
         default="",
         help=(
-            "Force a language for --engine whisper. Left unset the recogniser "
-            "follows the recording, which is what these lectures need -- they "
-            "switch between Arabic and English mid-sentence"
+            "Force a language for a local engine. Left unset, tinyasr uses "
+            "Egyptian Arabic (ar-EG) and whisper follows the recording, which "
+            "is what these lectures need -- they switch between Arabic and "
+            "English mid-sentence"
         ),
     )
     parser.add_argument(
@@ -1863,6 +1952,16 @@ def main() -> int:
         from dependency_doctor import report as dependency_report
 
         return dependency_report(live=args.doctor_live)
+    if args.install_tinyasr:
+        from engines import EngineError
+        from engines.tinyasr import install
+
+        try:
+            print(f"[tinyasr] Installed in {install()}")
+        except EngineError as error:
+            print(f"[!] {error}", file=sys.stderr)
+            return 1
+        return 0
     try:
         if bool(args.recovery_phase) != bool(args.recovery_response):
             raise LauncherError(

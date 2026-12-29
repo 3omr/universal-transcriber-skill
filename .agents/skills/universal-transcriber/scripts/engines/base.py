@@ -17,11 +17,11 @@ Two kinds of engine, because they answer different questions:
 
 ``TranscriptionEngine``
     Given a recording, return what was said -- verbatim, with no restructuring
-    and no summarising. Two backends do this: ``notebooklm-raw`` reads back the
-    transcript NotebookLM already holds, and ``whisper`` recognises the audio
-    locally. Neither tries to imitate the phase pipeline: the Agent takes the
-    raw text and writes the five sections from it, which is a different
-    division of labour, not a worse one.
+    and no summarising. Three backends do this: ``tinyasr`` (the default) and
+    ``whisper`` recognise the audio locally, and ``notebooklm-raw`` reads back
+    the transcript NotebookLM already holds. None tries to imitate the phase
+    pipeline: the Agent takes the raw text and writes the five sections from it,
+    which is a different division of labour, not a worse one.
 """
 
 from __future__ import annotations
@@ -36,6 +36,8 @@ NOTEBOOKLM = "notebooklm"
 # The same service, read the other way round: not "answer this prompt about the
 # recording" but "give me the transcript you already made of it".
 NOTEBOOKLM_RAW = "notebooklm-raw"
+# Telegram's on-device recogniser: local, fast, with an Egyptian Arabic decoder.
+TINYASR = "tinyasr"
 WHISPER = "whisper"
 
 
@@ -82,6 +84,10 @@ class RawTranscription:
     duration: float = 0.0
     model: str = ""
     segments: tuple[TranscriptionSegment, ...] = field(default=())
+    # How sure the recogniser was of what it heard, 0 to 1, and the stretches
+    # (in seconds) where it was not. None from engines that cannot tell.
+    clarity: float | None = None
+    unclear: tuple[tuple[float, float], ...] = ()
 
     @property
     def word_count(self) -> int:
@@ -129,6 +135,7 @@ class TranscriptionEngine(Protocol):
 __all__ = [
     "NOTEBOOKLM",
     "NOTEBOOKLM_RAW",
+    "TINYASR",
     "WHISPER",
     "EngineError",
     "EngineUnavailable",

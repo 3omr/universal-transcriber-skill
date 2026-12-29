@@ -175,7 +175,10 @@ DEPENDENCIES: tuple[Dependency, ...] = (
     Dependency(
         name="ffmpeg",
         executables=("ffmpeg",),
-        purpose="Normalizing recordings in formats NotebookLM will not accept",
+        purpose=(
+            "Decoding recordings for --engine tinyasr, and normalizing formats "
+            "NotebookLM will not accept"
+        ),
         install_hint="apt install ffmpeg / brew install ffmpeg",
         required=False,
         probe=("-version",),
@@ -193,8 +196,7 @@ DEPENDENCIES: tuple[Dependency, ...] = (
         executables=(),
         purpose=(
             "Local verbatim transcription (--engine whisper), no account needed. "
-            "Not needed for --engine notebooklm-raw, which reads the transcript "
-            "NotebookLM already made"
+            "Not needed for the default --engine tinyasr"
         ),
         install_hint="pip install faster-whisper",
         required=False,
@@ -225,6 +227,17 @@ DEPENDENCIES: tuple[Dependency, ...] = (
         python_module="reportlab",
     ),
 )
+
+
+def _tinyasr_status() -> tuple[str | None, str]:
+    """Where tinyasr is installed (None when it is not), and how to install it.
+
+    Not a Dependency: it is neither on PATH nor importable, but a library the
+    launcher builds into its own cache directory.
+    """
+    from engines.tinyasr import INSTALL_HINT, install_dir, is_installed
+
+    return (str(install_dir()) if is_installed() else None), INSTALL_HINT
 
 
 def _print_python_version(stream) -> bool:
@@ -283,6 +296,18 @@ def report(stream=sys.stdout, *, live: bool = False) -> int:
         else:
             print(f"  ✔ {dependency.name:22} [{label}] {location}", file=stream)
         print(f"      {dependency.purpose}", file=stream)
+
+    tinyasr, tinyasr_hint = _tinyasr_status()
+    if tinyasr:
+        print(f"  ✔ {'tinyasr':22} [optional] {tinyasr}", file=stream)
+    else:
+        print(f"  ○ {'tinyasr':22} [optional] not found", file=stream)
+    print("      The default local transcription engine (--engine tinyasr)", file=stream)
+    if not tinyasr:
+        print(
+            f"      {tinyasr_hint} Until then runs fall back to notebooklm-raw.",
+            file=stream,
+        )
 
     if missing_optional:
         print("\nOptional tooling not installed:", file=stream)

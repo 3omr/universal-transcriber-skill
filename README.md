@@ -322,7 +322,7 @@ module and is worth re-running — it is a prompt to look, not a verdict.
 
 The default pipeline asks NotebookLM to *answer questions about* the recording:
 the five sections are written by a model that has read the audio, behind a prompt,
-out of reach. Two engines take the other half of the deal instead — they return
+out of reach. Three engines take the other half of the deal instead — they return
 **what was said, verbatim**, and stop. The Agent writes the five sections from
 that text, in the open, where every claim can be checked against a line sitting
 in the repo.
@@ -332,7 +332,29 @@ would mean paraphrasing the doctor, and the doctor's exact wording is the one
 thing the exam-style prompts treat as authoritative — `الدكتور قال نصاً` is a
 claim the transcript makes, and it has to stay true.
 
-Both write `<lecture>.verbatim.md` and neither produces the 5-section format.
+All write `<lecture>.verbatim.md` and none produces the 5-section format.
+
+#### `--engine tinyasr` — recognise the audio locally (the skill's default)
+
+```bash
+# Once: downloads about 35 MB and builds it. Needs git, Rust (https://rustup.rs) and ffmpeg.
+python3 skills/universal-transcriber/scripts/run_transcription.py --install-tinyasr
+
+python3 skills/universal-transcriber/scripts/run_transcription.py \
+  --workspace "$PWD" --module surgery --engine tinyasr --lecture "DVT girls" --timestamps
+```
+
+[tinyasr](https://github.com/dkaraush/tinyasr) is Telegram's on-device recogniser
+(Apache-2.0), used here with its Arabic model and Egyptian decoder. No account, no
+upload, and a lecture takes minutes on a laptop CPU. The version and the model
+checksums are pinned.
+
+Its weakness is a distant or noisy microphone, where it writes fluent sentences
+nobody said instead of leaving gaps. So every recording is decoded twice and the
+two readings compared: the header of the file reports the resulting **clarity** and
+lists the unclear stretches. Under 65% the run switches to `notebooklm-raw` and
+keeps its own text as `<lecture>.tinyasr.md`. It also switches when tinyasr is not
+installed or the recording exists only in the notebook. It never uploads anything.
 
 #### `--engine notebooklm-raw` — read back what NotebookLM already transcribed
 
@@ -345,9 +367,9 @@ NotebookLM transcribes every audio source it ingests. This reads that transcript
 back with `nlm content source`, which is explicitly *no AI processing*, and hands
 it over unedited.
 
-It is the cheapest path by a wide margin: **nothing new to install** (`nlm` is
-already required), no model download, no CUDA, and it returns in seconds because
-the recording was transcribed when it was uploaded. It is also the same
+It is the backup for `tinyasr`: **nothing new to install** (`nlm` is already
+required), and it returns in seconds because the recording was transcribed when it
+was uploaded. It is also the same
 recognition NotebookLM itself reasons over, so the raw text and the phase answers
 cannot disagree about what was said.
 
@@ -355,16 +377,14 @@ What it gives up is timestamps — `nlm content source` returns prose, not segme
 so `--timestamps` has nothing to render. It also needs the recording already
 uploaded to the module's notebook.
 
-#### `--engine whisper` — recognise the audio locally
+#### `--engine whisper` — the older local engine
 
 ```bash
 python3 skills/universal-transcriber/scripts/run_transcription.py \
   --workspace "$PWD" --module toxo --engine whisper --lecture "OPs" --timestamps
 ```
 
-No account, no upload, no network, and no dependency on an unofficial API staying
-up — the answer to "what happens the day `nlm` breaks". It is the only one of the
-two that produces timestamps.
+No account and no upload, but far slower than `tinyasr`.
 
 Needs `pip install faster-whisper`. `--whisper-model` picks the model size
 (default `medium`; the lectures switch between Arabic and English mid-sentence and

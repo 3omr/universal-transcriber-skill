@@ -121,14 +121,14 @@ carried, so fixing one copy of a question asked twice gives you both years.
 ### 3. Draft & Agent In-Flight Repair
 
 **Default route — the verbatim transcript.** When the user says `فرغ` / `اعمل تفريغ`
-without naming a backend, run `notebooklm-raw`. It reads back the transcript
-NotebookLM already made of the uploaded audio: nothing extra to install, returns
-in seconds, and it does not restructure a word of what the doctor said.
+without naming a backend, run `tinyasr`. It recognises the recording on this
+machine in minutes, with an Egyptian Arabic decoder, and does not restructure a
+word of what the doctor said. Install it once with `--install-tinyasr`.
 
 ```bash
 python3 skills/universal-transcriber/scripts/run_transcription.py \
   --workspace "$PWD" --module <module_id> \
-  --engine notebooklm-raw --lecture "<lecture_name>"
+  --engine tinyasr --lecture "<lecture_name>"
 ```
 
 The run writes `<lecture>.verbatim.md` and stops. Build the five sections from
@@ -137,13 +137,24 @@ keep the `.verbatim.md` beside the finished transcript so every claim stays
 checkable against a line of what was actually said — `الدكتور قال نصاً` is a
 claim the finished transcript makes about its own source.
 
+**NotebookLM is the backup, and the run switches by itself** when `tinyasr` is not
+installed, the recording is only in the notebook, or it is hard to hear (clarity
+under 65%). It then writes NotebookLM's text to `<lecture>.verbatim.md` and keeps
+its own as `<lecture>.tinyasr.md`.
+
 > [!IMPORTANT]
-> **Do not use the other backends unless the user names one.** The five-section
-> NotebookLM pipeline (`--engine notebooklm`) and local Whisper (`--engine
-> whisper --timestamps`, the only one with timestamps) stay available, but they
-> run only on an explicit request — `استخدم النوت بوك بايبلاين`, `استخدم whisper`,
-> or the equivalent in English. Until the user says so, `notebooklm-raw` is the
-> engine for every transcription run.
+> **Read the header of every `.verbatim.md` before writing from it.**
+> - `Unclear stretches`: `tinyasr` does not leave gaps where it could not hear, it
+>   writes fluent sentences nobody said. Check those minutes against the slides
+>   and never quote them as the doctor's words.
+> - `Warning`: the recording is hard to hear and NotebookLM had no transcript of
+>   it. Upload the recording, then run `--engine notebooklm-raw`.
+> - Medical terms arrive in Arabic letters and often misheard. Restore them from
+>   the slides.
+>
+> **Do not use the other backends unless the user names one** (`استخدم النوت بوك`,
+> `استخدم النوت بوك بايبلاين`, `استخدم whisper`): `--engine notebooklm-raw`,
+> `--engine notebooklm`, `--engine whisper`.
 
 <details>
 <summary>The five-section NotebookLM pipeline (only on explicit request)</summary>
@@ -263,7 +274,7 @@ Verify that the transcript exists under `modules/<module_id>/Transcripts/` and h
 When handling two or more lectures in one request:
 1. Initialize the batch ledger using `scripts/batch_state.py`.
 2. Spawn **one native sub-agent worker per lecture unit** (not per audio file).
-3. Workers run `--engine notebooklm-raw` and return their `.verbatim.md`, from which the sections are written (or `--draft-only` when the user has explicitly asked for the NotebookLM pipeline).
+3. Workers run `--engine tinyasr` and return their `.verbatim.md`, from which the sections are written (or `--draft-only` when the user has explicitly asked for the NotebookLM pipeline).
 4. The primary agent performs editorial review, runs `--finalize-draft`, and commits the transcripts.
 
 *Complete multi-agent specification: [references/multi-agent.md](references/multi-agent.md).*
